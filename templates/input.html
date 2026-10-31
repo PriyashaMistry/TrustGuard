@@ -22,13 +22,13 @@ consistency clues to give a Trust Score and Risk Level.</p>
            accept="image/jpeg,image/png" required>
     <p class="hint" style="margin-top:-8px">Use a clear photo. We read
       camera details, timestamp and GPS if present.</p>
-    <label for="location">Claimed location</label>
+    <label for="location">Claimed location *</label>
     <input class="field" id="location" name="claimed_location"
-           placeholder="City, region or country">
+           placeholder="City, region or country" required>
     <label style="font-weight:400;margin-bottom:14px">
       <input type="checkbox" name="consent" required>
-      I understand the photo is used only to read metadata and is
-      deleted once analysis finishes.
+      I understand the photo is stored on this device with this case and
+      used only for EXIF extraction and the report.
     </label>
     <div class="actions">
       <button class="btn o" type="button">Save draft</button>
@@ -55,8 +55,8 @@ consistency clues to give a Trust Score and Risk Level.</p>
     </div>
     <div class="card">
       <b>How we handle your data</b>
-      <p class="hint" style="margin:4px 0 0">Photos are deleted after
-        metadata extraction. Case results stay in your workspace.</p>
+      <p class="hint" style="margin:4px 0 0">No account is needed. The photo
+        and results stay on this device with the case.</p>
     </div>
   </div>
 </div>

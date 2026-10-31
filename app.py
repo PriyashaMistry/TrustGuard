@@ -5,6 +5,7 @@ from modules.db import add_case
 import os, uuid
 
 app = Flask(__name__)
+# TrustGuard has no login or user accounts by design (single local workspace).
 app.config["UPLOAD_FOLDER"] = os.path.join("static", "uploads")
 
 def save_image(image):
@@ -18,6 +19,7 @@ def save_image(image):
     return path
 
 @app.route("/")
+@app.route("/new-case")
 def new_case():
     return render_template("input.html")
 
@@ -36,4 +38,3 @@ def submit():
 
 if __name__ == "__main__":
     app.run(debug=True)
-
