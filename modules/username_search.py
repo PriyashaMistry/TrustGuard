@@ -1,26 +1,50 @@
 # TrustGuard result format (agreed with Amruta)
+# Merged format:
 # {
 #   "username": "elenamarlowe",
-#   "tool": "sherlock" or "maigret",
+#   "tool": "merged",
 #   "results": [
 #     {"platform": "GitHub", "status": "found",
 #      "url": "https://github.com/elenamarlowe",
+#      "found_by": ["sherlock", "maigret"],
 #      "low_confidence": false}
 #   ]
 # }
-# Only "found" results are kept (decided with Amruta: <write her answer>).
+# Only "found" results are kept.
 
 import json 
 import re 
 import subprocess 
 import tempfile
 import os
+import logging
+import sys
+import shutil
+
+log = logging.getLogger("trustguard.username")
+
 
 LOW_CONFIDENCE = {
     "aniworld", "trakt", "fl", "fl.ru", "mastodon.cloud", "babyru",
     "boardgamegeek", "vero", "omg.lol", "chatujme.cz", "salon24.pl",
     "google scholar", "wishlistr", "ourdjtalk", "status cafe",
 }
+
+def normalise(name):
+    return "".join(ch for ch in (name or "").lower() if ch.isalnum())
+
+USERNAME_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,49}")
+
+def clean_username(name):
+    """Strip spaces and a leading @. Return None if the result is invalid."""
+    name = (name or "").strip().lstrip("@").strip()
+    return name if USERNAME_RE.fullmatch(name) else None
+
+EXTRA_LOW_CONFIDENCE = {"f3.cool", "tweakers", "wikipedia", "youtube", "ctan",
+                        "7cups", "bandcamp", "envato forum", "giphy",
+                        "memrise", "phpru", "filmweb", "houzz", "polymarket"}
+
+LOW_CONFIDENCE_KEYS = {normalise(s) for s in LOW_CONFIDENCE | EXTRA_LOW_CONFIDENCE}
 
 def parse_sherlock(raw_output, username):
     results = []
@@ -29,9 +53,12 @@ def parse_sherlock(raw_output, username):
         if not m:
             continue
         platform, url = m.group(1), m.group(2)
-        results.append({"platform": platform, "status": "found",
-                        "url": url,
-                        "low_confidence": platform.lower() in LOW_CONFIDENCE})
+        results.append({
+            "platform": platform,
+            "status": "found",
+            "url": url,
+            "low_confidence": normalise(platform) in LOW_CONFIDENCE_KEYS,
+        })
     return {"username": username, "tool": "sherlock", "results": results}
 
 
@@ -47,22 +74,47 @@ def parse_maigret(report_data, username):
             url = st.get("url") or info.get("url_user")
             if not url:
                 continue
-            results.append({"platform": platform, "status": "found",
-                            "url": url,
-                            "low_confidence": platform.lower() in LOW_CONFIDENCE})
+            results.append({
+                "platform": platform,
+                "status": "found",
+                "url": url,
+                "low_confidence": normalise(platform) in LOW_CONFIDENCE_KEYS,
+            })
     return {"username": username, "tool": "maigret", "results": results}
+
+def merge_results(sherlock_data, maigret_data):
+    merged = {}
+    for data in (sherlock_data, maigret_data):
+        tool = data.get("tool", "unknown")
+        for item in data.get("results", []):
+            if item.get("status") != "found":
+                continue
+            key = normalise(item.get("platform"))
+            if not key:
+                continue
+            if key not in merged:
+                merged[key] = {
+                    "platform": item["platform"],
+                    "status": "found",
+                    "url": item.get("url"),
+                    "found_by": [tool],
+                    "low_confidence": (key in LOW_CONFIDENCE_KEYS
+                                       or bool(item.get("low_confidence"))),
+                }
+            elif tool not in merged[key]["found_by"]:
+                merged[key]["found_by"].append(tool)
+    username = sherlock_data.get("username") or maigret_data.get("username")
+    return {"username": username, "tool": "merged",
+            "results": list(merged.values())}
 
 def search_sherlock(username, timeout=10):
     """Run Sherlock on a username and return the sites where it was found."""
-    username = username.lstrip("@").strip()
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,50}", username):
-        return {
-            "username": username,
-            "error": "invalid username",
-            "found": [],
-            "count": 0,
-        }
-
+    cleaned = clean_username(username)
+    if cleaned is None:
+        return {"username": username, "error": "invalid username",
+                "found": [], "count": 0}
+    username = cleaned
+    log.info("sherlock called with username=%r", username)
     try:
         proc = subprocess.run(
             ["sherlock", username, "--print-found", "--timeout", str(timeout)],
@@ -95,39 +147,56 @@ def search_sherlock(username, timeout=10):
     }
 
 def search_maigret(username, timeout=120):
+    cleaned = clean_username(username)
+    if cleaned is None:
+        return {"tool": "maigret", "error": "invalid username",
+                "hits": [], "report": {}}
+    username = cleaned
     out_dir = tempfile.mkdtemp()
     cmd = ["maigret", username, "-J", "simple",
            "--folderoutput", out_dir, "--timeout", "10",
            "--dns-resolver", "threaded", "--no-recursion"]
-    
+
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
-    
+
+    log.info("maigret called with username=%r", username)
+
     try:
         result = subprocess.run(cmd, capture_output=True,
-                        text=True, encoding="utf-8",
-                        errors="replace", env=env,
-                        timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return {"tool": "maigret", "error": "timeout", "hits": []}
+                                text=True, encoding="utf-8",
+                                errors="replace", env=env,
+                                timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        return {"tool": "maigret", "error": str(e),
+                "hits": [], "report": {}}
 
-    hits = []
     report = os.path.join(out_dir, f"report_{username}_simple.json")
     data = {}
-    if os.path.exists(report):
-        with open(report, encoding="utf-8") as f:
-            data = json.load(f)
-        for site, info in data.items():
-            if info["status"]["status"] == "Claimed":
-                hits.append({"site": site, "url": info["status"]["url"]})
+    try:
+        if os.path.exists(report):
+            with open(report, encoding="utf-8") as f:
+                data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
 
     return {"tool": "maigret", "returncode": result.returncode,
             "stderr": result.stderr[-800:],
-            "hits": hits,
-            "report": data,
-            }
+            "hits": [],
+            "report": data}
 
 if __name__ == "__main__":
-        print(json.dumps(search_sherlock("elenamarlowe"), indent=2))
-        print(json.dumps(search_maigret("elenamarlowe"), indent=2))
+    raw = sys.argv[1] if len(sys.argv) > 1 else "elenamarlowe"
+    user = clean_username(raw)
+    if user is None:
+        print(json.dumps({"username": raw, "tool": "merged", "results": []}, indent=2))
+        sys.exit(0)
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
+                    format="%(levelname)s %(message)s")    
+    s = parse_sherlock(search_sherlock(user).get("raw_output", ""), user)
+    m = parse_maigret(search_maigret(user).get("report", {}), user)
+    print(json.dumps(merge_results(s, m), indent=2))
